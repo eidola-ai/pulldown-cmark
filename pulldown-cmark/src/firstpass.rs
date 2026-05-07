@@ -659,6 +659,7 @@ impl<'a, 'b> FirstPass<'a, 'b> {
             current_container,
             self.options.contains(Options::ENABLE_FOOTNOTES),
             self.options.contains(Options::ENABLE_DEFINITION_LIST),
+            self.options.contains(Options::ENABLE_EMPTY_NESTED_LISTS),
             &self.tree,
             tree_position,
         ) {
@@ -748,7 +749,18 @@ impl<'a, 'b> FirstPass<'a, 'b> {
             };
             if !line_start.scan_space(4) {
                 let ix_new = ix + line_start.bytes_scanned();
-                if current_container {
+                // With ENABLE_EMPTY_NESTED_LISTS, a line like `  - ` inside a
+                // list item should open a nested list, not be claimed as a
+                // setext H2 underline. Skip setext detection when the line is
+                // an empty bullet marker and we're nested inside a list.
+                let suppress_setext_for_empty_marker = self
+                    .options
+                    .contains(Options::ENABLE_EMPTY_NESTED_LISTS)
+                    && tree_is_in_list_item(&self.tree)
+                    && scan_listitem(&bytes[ix_new..]).map_or(false, |(after, _, _, _)| {
+                        scan_blank_line(&bytes[ix_new + after..]).is_some()
+                    });
+                if current_container && !suppress_setext_for_empty_marker {
                     if let Some(ix_setext) =
                         self.parse_setext_heading(ix_new, node_ix, trailing_backslash_pos.is_some())
                     {
@@ -2118,6 +2130,7 @@ impl<'a, 'b> FirstPass<'a, 'b> {
             current_container,
             self.options.contains(Options::ENABLE_FOOTNOTES),
             self.options.contains(Options::ENABLE_DEFINITION_LIST),
+            self.options.contains(Options::ENABLE_EMPTY_NESTED_LISTS),
             &self.tree,
             tree_position,
         ) {
@@ -2263,6 +2276,12 @@ fn count_header_cols(
     }
 }
 
+/// True if any ancestor on the spine is a list item.
+fn tree_is_in_list_item(tree: &Tree<Item>) -> bool {
+    tree.walk_spine()
+        .any(|ix| matches!(tree[*ix].item.body, ItemBody::ListItem(_)))
+}
+
 /// Checks whether we should break a paragraph on the given input.
 ///
 /// Use `FirstPass::scan_paragraph_interrupt` in any context that allows
@@ -2272,6 +2291,7 @@ fn scan_paragraph_interrupt_no_table(
     current_container: bool,
     has_footnote: bool,
     definition_list: bool,
+    empty_nested_lists: bool,
     tree: &Tree<Item>,
     tree_position: usize,
 ) -> bool {
@@ -2286,8 +2306,13 @@ fn scan_paragraph_interrupt_no_table(
             tree.is_in_table() ||
             // we don't allow interruption by either empty lists or
             // numbered lists starting at an index other than 1
+            //
+            // The empty-marker case is opt-in via ENABLE_EMPTY_NESTED_LISTS
+            // and only relaxes the rule when we are *inside* a list item;
+            // top-level empty markers remain spec-conformant.
             (delim == b'*' || delim == b'-' || delim == b'+' || index == 1)
-                && (scan_blank_line(&bytes[ix..]).is_none())
+                && (scan_blank_line(&bytes[ix..]).is_none()
+                    || (empty_nested_lists && tree_is_in_list_item(tree)))
         })
         || bytes.starts_with(b"<")
             && (get_html_end_tag(&bytes[1..]).is_some() || starts_html_block_type_6(&bytes[1..]))
