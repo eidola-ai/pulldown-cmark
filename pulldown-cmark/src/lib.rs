@@ -788,6 +788,28 @@ bitflags::bitflags! {
         /// [CommonMark CJK-friendly amendments/extension](https://github.com/tats-u/markdown-cjk-friendly/blob/main/specification.md),
         /// enabling emphasis around CJK characters without surrounding whitespace.
         const ENABLE_CJK_FRIENDLY_EMPHASIS = 1 << 18;
+        /// Allow an empty list marker on its own line to open a nested list
+        /// containing one empty item.
+        ///
+        /// This is a deviation from CommonMark, which leaves a marker line
+        /// like `   1. ` or `  - ` ambiguous — pulldown defers committing to
+        /// "list" until a non-empty line disambiguates, which can result in
+        /// the line being parsed as paragraph text or (for `-`/`*`) as a
+        /// setext heading underline. When this flag is enabled, an empty
+        /// nested list marker line opens a nested list with one empty item.
+        ///
+        /// ```markdown
+        /// 1. one
+        ///    1.
+        ///
+        /// - one
+        ///   -
+        /// ```
+        ///
+        /// Intended for editors and other interactive tooling. Does not
+        /// affect top-level empty markers — those remain spec-conformant
+        /// (i.e. they do not interrupt paragraphs).
+        const ENABLE_EMPTY_NESTED_LISTS = 1 << 19;
     }
 }
 
