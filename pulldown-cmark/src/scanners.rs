@@ -949,6 +949,57 @@ pub(crate) fn scan_code_fence(data: &[u8]) -> Option<(usize, u8)> {
     }
 }
 
+/// Scan display math block opener.
+///
+/// Detects a line whose only non-whitespace content is exactly `$$` (the
+/// caller is expected to have already stripped up to 3 leading spaces of
+/// indent). Returns the number of bytes the opener consumed up to but not
+/// including any trailing whitespace / EOL — analogous to the byte count
+/// returned by `scan_code_fence`.
+///
+/// This is the block-level counterpart to inline `$$..$$` math: only fires
+/// when nothing follows the second `$` on the line except whitespace and a
+/// line break (or EOF).
+pub(crate) fn scan_display_math_block_opener(data: &[u8]) -> Option<usize> {
+    // Need at least two `$` chars.
+    if data.len() < 2 || data[0] != b'$' || data[1] != b'$' {
+        return None;
+    }
+    // Reject a third `$` — that's not a block opener (would be inline-only
+    // territory: `$$$...`).
+    if data.get(2) == Some(&b'$') {
+        return None;
+    }
+    let trailing = scan_whitespace_no_nl(&data[2..]);
+    if scan_eol(&data[2 + trailing..]).is_some() {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+/// Scan closing display math block delimiter.
+///
+/// Like `scan_closing_code_fence`, returns the end byte for the closing
+/// delimiter (i.e. the byte count up to but not including the EOL) if the
+/// line is a valid closer (`$$` plus optional trailing whitespace and EOL,
+/// or EOF). The caller is expected to have already stripped acceptable
+/// container prefixes and leading indentation.
+pub(crate) fn scan_closing_display_math_block(bytes: &[u8]) -> Option<usize> {
+    if bytes.is_empty() {
+        return Some(0);
+    }
+    if bytes.len() < 2 || bytes[0] != b'$' || bytes[1] != b'$' {
+        return None;
+    }
+    // Like the opener, reject `$$$...`.
+    if bytes.get(2) == Some(&b'$') {
+        return None;
+    }
+    let trailing = scan_whitespace_no_nl(&bytes[2..]);
+    scan_eol(&bytes[2 + trailing..]).map(|_| 2 + trailing)
+}
+
 pub(crate) fn scan_interrupting_container_extensions_fence(data: &[u8]) -> bool {
     let fence_length = scan_ch_repeat(data, b':');
     let kind_start = fence_length + scan_whitespace_no_nl(&data[fence_length..]);
