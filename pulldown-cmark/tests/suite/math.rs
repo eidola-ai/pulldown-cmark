@@ -303,13 +303,15 @@ not
 math
 $$
 "##;
+    // Fork divergence: block-level `$$..$$` survives blank lines (mirrors
+    // fenced code), so the trailing block emits a single DisplayMath whose
+    // content includes the embedded blank line.
     let expected = r##"<p>$not</p>
 <p>math$</p>
-<p>$$
-not</p>
-<p>math
-$$</p>
-"##;
+<span class="math math-display">not
+
+math
+</span>"##;
 
     test_markdown_html(original, expected, false, false, false, false, false, false, false, false, false);
 }
@@ -346,11 +348,13 @@ $$
 And this is inline math:
 $\text{Hello $x$ there!}$
 "##;
-    let expected = r##"<p>This is display math:
-<span class="math math-display">
-\text{Hello $x^2$}
+    // Fork divergence: `$$` on its own line opens a block-level math
+    // construct that interrupts the preceding paragraph (like a fenced
+    // code block).
+    let expected = r##"<p>This is display math:</p>
+<span class="math math-display">\text{Hello $x^2$}
 </span>
-And this is inline math:
+<p>And this is inline math:
 <span class="math math-inline">\text{Hello $x$ there!}</span></p>
 "##;
 
@@ -492,21 +496,22 @@ fn math_test_27() {
   b
   $$
 "##;
+    // Fork divergence: the per-item `$$..$$` blocks now parse as
+    // block-level math (a sibling of the code block) rather than an
+    // inline span wrapped in a paragraph.
     let expected = r##"<ul>
 <li>
 <p><span class="math math-inline">a</span></p>
 <pre><code class="language-math">a
 </code></pre>
-<p><span class="math math-display">
-a
-</span></p>
+<span class="math math-display">a
+</span>
 </li>
 <li>
 <pre><code class="language-math">b
 </code></pre>
-<p><span class="math math-display">
-b
-</span></p>
+<span class="math math-display">b
+</span>
 </li>
 </ul>
 "##;
@@ -540,11 +545,12 @@ $$
 
 </details>
 "##;
+    // Fork divergence: the `$$..$$` block parses as block-level math
+    // (no surrounding `<p>` wrapper).
     let expected = r##"<details>
 <p><span class="math math-inline">A = 5</span></p>
-<p><span class="math math-display">
-A = 5
-</span></p>
+<span class="math math-display">A = 5
+</span>
 </details>
 "##;
 
@@ -633,12 +639,12 @@ $$
   \text{$b$}
   $$
 "##;
-    let expected = r##"<p><span class="math math-display">
-a
+    // Fork divergence: both `$$..$$` constructs parse as block-level
+    // math now, not paragraph-wrapped inline display math.
+    let expected = r##"<span class="math math-display">a
 </span>
-</p><ul>
-<li><span class="math math-display">
-\text{$b$}
+<ul>
+<li><span class="math math-display">\text{$b$}
 </span></li>
 </ul>
 "##;
