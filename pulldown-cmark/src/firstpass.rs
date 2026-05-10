@@ -457,6 +457,17 @@ impl<'a, 'b> FirstPass<'a, 'b> {
             return self.parse_fenced_code_block(ix, indent, fence_ch, n);
         }
 
+        // Block-level display math: a line whose only non-whitespace content
+        // is `$$` opens a fenced-code-style construct that survives blank
+        // lines until a matching `$$`-only closer line (or EOF). Gated on
+        // ENABLE_MATH; otherwise `$$` lines fall through to inline parsing.
+        if self.options.contains(Options::ENABLE_MATH) {
+            if let Some(n) = scan_display_math_block_opener(&bytes[ix..]) {
+                self.finish_list(start_ix);
+                return self.parse_display_math_block(ix, indent, n);
+            }
+        }
+
         // parse refdef
         while let Some((bytecount, label, link_def)) =
             self.parse_refdef_total(start_ix + line_start.bytes_scanned())
@@ -660,6 +671,7 @@ impl<'a, 'b> FirstPass<'a, 'b> {
             self.options.contains(Options::ENABLE_FOOTNOTES),
             self.options.contains(Options::ENABLE_DEFINITION_LIST),
             self.options.contains(Options::ENABLE_EMPTY_NESTED_LISTS),
+            self.options.contains(Options::ENABLE_MATH),
             &self.tree,
             tree_position,
         ) {
@@ -753,13 +765,12 @@ impl<'a, 'b> FirstPass<'a, 'b> {
                 // list item should open a nested list, not be claimed as a
                 // setext H2 underline. Skip setext detection when the line is
                 // an empty bullet marker and we're nested inside a list.
-                let suppress_setext_for_empty_marker = self
-                    .options
-                    .contains(Options::ENABLE_EMPTY_NESTED_LISTS)
-                    && tree_is_in_list_item(&self.tree)
-                    && scan_listitem(&bytes[ix_new..]).map_or(false, |(after, _, _, _)| {
-                        scan_blank_line(&bytes[ix_new + after..]).is_some()
-                    });
+                let suppress_setext_for_empty_marker =
+                    self.options.contains(Options::ENABLE_EMPTY_NESTED_LISTS)
+                        && tree_is_in_list_item(&self.tree)
+                        && scan_listitem(&bytes[ix_new..]).map_or(false, |(after, _, _, _)| {
+                            scan_blank_line(&bytes[ix_new + after..]).is_some()
+                        });
                 if current_container && !suppress_setext_for_empty_marker {
                     if let Some(ix_setext) =
                         self.parse_setext_heading(ix_new, node_ix, trailing_backslash_pos.is_some())
@@ -1563,6 +1574,124 @@ impl<'a, 'b> FirstPass<'a, 'b> {
         }
     }
 
+    /// Parse a block-level `$$ .. $$` display math construct.
+    ///
+    /// `start_ix` points at the first `$` of the opener line (after leading
+    /// indent has been scanned). `indent` is the opener's leading-space
+    /// count (0–3); content and closer lines respect the same indent
+    /// allowance, mirroring fenced code blocks. `n_delim` is the byte
+    /// count consumed for the opener delimiter itself (always 2 for `$$`,
+    /// but threaded through for symmetry with `parse_fenced_code_block`).
+    ///
+    /// Unlike inline math, blank lines inside the body are preserved as
+    /// content — the construct only terminates on a matching `$$`-only
+    /// closer line or EOF.
+    ///
+    /// Emits a single `ItemBody::Math(content, /*display=*/true)` leaf
+    /// node; the second-pass `item_to_event` already converts that into
+    /// `Event::DisplayMath`, so consumers see the same event as the inline
+    /// path.
+    fn parse_display_math_block(
+        &mut self,
+        start_ix: usize,
+        indent: usize,
+        n_delim: usize,
+    ) -> usize {
+        let bytes = self.text.as_bytes();
+        // Advance past the opener line (delimiter + trailing whitespace + EOL).
+        let mut ix = start_ix + n_delim + scan_nextline(&bytes[start_ix + n_delim..]);
+        let content_start = ix;
+
+        let mut buf: Option<String> = None;
+        let mut last_line_end = ix;
+
+        let end_ix;
+        loop {
+            if ix >= bytes.len() {
+                // Unterminated math block — mirror unterminated fenced code.
+                end_ix = ix;
+                break;
+            }
+
+            let mut line_start = LineStart::new(&bytes[ix..]);
+            let n_containers = scan_containers(&self.tree, &mut line_start, self.options);
+            if n_containers < self.tree.spine_len() {
+                // Container prefix mismatch — close the math block here. The
+                // current line will be reparsed at the outer block level.
+                end_ix = ix;
+                break;
+            }
+
+            // The prefix (container markers, optional `indent` of the opener)
+            // is stripped from each line's content, matching fenced code.
+            line_start.scan_space(indent);
+
+            // Closing-delimiter detection. As with fenced code, allow up to
+            // 3 leading spaces of indent on the closer (`scan_space(4 - indent)`
+            // returning true would mean a full 4 spaces total, i.e. indented
+            // content rather than a closer).
+            let mut close_line_start = line_start.clone();
+            if !close_line_start.scan_space(4 - indent) {
+                let close_ix = ix + close_line_start.bytes_scanned();
+                if let Some(n) = scan_closing_display_math_block(&bytes[close_ix..]) {
+                    // Content ends at the start of this (closer) line — not
+                    // including the closer's leading indent or `$$` itself.
+                    end_ix = ix;
+                    if let Some(buf) = buf.as_mut() {
+                        buf.push_str(&self.text[last_line_end..ix]);
+                        last_line_end = ix;
+                    }
+                    // Advance past the closer delimiter and its EOL.
+                    ix = close_ix + n;
+                    ix += scan_blank_line(&bytes[ix..]).unwrap_or(0);
+                    break;
+                }
+            }
+
+            // Content line. Determine the post-prefix slice and whether we
+            // need to rewrite (extra synthesized leading spaces are only
+            // needed when a tab was partially consumed by indent stripping).
+            let remaining_space = line_start.remaining_space();
+            let line_content_start = ix + line_start.bytes_scanned();
+            let line_end = line_content_start + scan_nextline(&bytes[line_content_start..]);
+
+            if remaining_space > 0 || line_content_start != last_line_end {
+                let buf =
+                    buf.get_or_insert_with(|| String::with_capacity(line_end - content_start));
+                if last_line_end < ix {
+                    // Should not happen for well-formed input, but defensively
+                    // include any skipped bytes from prior iterations.
+                    buf.push_str(&self.text[last_line_end..ix]);
+                }
+                if remaining_space > 0 {
+                    buf.push_str(&"   "[..remaining_space]);
+                }
+                buf.push_str(&self.text[line_content_start..line_end]);
+                last_line_end = line_end;
+            }
+
+            ix = line_end;
+        }
+
+        let cow: CowStr = if let Some(mut buf) = buf {
+            if last_line_end < end_ix {
+                buf.push_str(&self.text[last_line_end..end_ix]);
+            }
+            buf.into()
+        } else {
+            self.text[content_start..end_ix].into()
+        };
+
+        let cow_ix = self.allocs.allocate_cow(cow);
+        self.tree.append(Item {
+            start: start_ix,
+            end: ix,
+            body: ItemBody::Math(cow_ix, true),
+        });
+
+        ix
+    }
+
     fn parse_metadata_block(&mut self, start_ix: usize, metadata_block_ch: u8) -> usize {
         let bytes = self.text.as_bytes();
         let metadata_block_kind = match metadata_block_ch {
@@ -2131,6 +2260,7 @@ impl<'a, 'b> FirstPass<'a, 'b> {
             self.options.contains(Options::ENABLE_FOOTNOTES),
             self.options.contains(Options::ENABLE_DEFINITION_LIST),
             self.options.contains(Options::ENABLE_EMPTY_NESTED_LISTS),
+            self.options.contains(Options::ENABLE_MATH),
             &self.tree,
             tree_position,
         ) {
@@ -2292,6 +2422,7 @@ fn scan_paragraph_interrupt_no_table(
     has_footnote: bool,
     definition_list: bool,
     empty_nested_lists: bool,
+    math: bool,
     tree: &Tree<Item>,
     tree_position: usize,
 ) -> bool {
@@ -2299,6 +2430,7 @@ fn scan_paragraph_interrupt_no_table(
         || scan_hrule(bytes).is_ok()
         || scan_atx_heading(bytes).is_some()
         || scan_code_fence(bytes).is_some()
+        || (math && scan_display_math_block_opener(bytes).is_some())
         || scan_interrupting_container_extensions_fence(bytes)
         || scan_blockquote_start(bytes).is_some()
         || scan_listitem(bytes).map_or(false, |(ix, delim, index, _)| {

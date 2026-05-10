@@ -46,7 +46,11 @@ fn ordered_empty_marker_off_is_paragraph_text() {
 fn ordered_empty_marker_on_opens_nested_list() {
     let events = collect("1. one  \n   1. ", Options::ENABLE_EMPTY_NESTED_LISTS);
     assert_eq!(count_lists(&events), 2, "expected outer + nested list");
-    assert_eq!(count_items(&events), 2, "expected one outer + one inner item");
+    assert_eq!(
+        count_items(&events),
+        2,
+        "expected one outer + one inner item"
+    );
     // The inner item must be empty (no Text events after the inner Item start).
     let inner_start = events
         .iter()
@@ -158,10 +162,7 @@ fn top_level_empty_marker_does_not_change_with_flag() {
 #[test]
 fn ordered_multiple_empty_markers() {
     // Three nested empty items.
-    let events = collect(
-        "1. \n   1. \n   1. ",
-        Options::ENABLE_EMPTY_NESTED_LISTS,
-    );
+    let events = collect("1. \n   1. \n   1. ", Options::ENABLE_EMPTY_NESTED_LISTS);
     // Outer list (with empty first item) plus a nested list under that item.
     assert!(count_lists(&events) >= 1);
     // Should not panic; structural details vary, but parser must terminate.
